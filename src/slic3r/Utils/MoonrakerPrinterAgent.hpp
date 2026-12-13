@@ -17,7 +17,11 @@
 #include <nlohmann/json.hpp>
 #include <vector>
 
-namespace Slic3r { class ICloudServiceAgent; }
+namespace Slic3r {
+class AppConfig;
+class ICloudServiceAgent;
+class PresetBundle;
+}
 
 namespace Slic3r {
 
@@ -49,8 +53,11 @@ public:
     // Machine Selection
     std::string get_user_selected_machine() override;
     int set_user_selected_machine(std::string dev_id) override;
+    // Uses the connected printer's host, scheme and port, if configured.
+    std::string get_printer_web_url(const std::string& dev_id) const override;
 
     // Print Job Operations
+    bool supports_upload_directories() const override { return true; }
     int start_print(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, OnWaitFn wait_fn) override;
     int start_local_print_with_record(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, OnWaitFn wait_fn) override;
     int start_send_gcode_to_sdcard(PrintParams params, OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn, OnWaitFn wait_fn) override;
@@ -71,11 +78,18 @@ public:
     FilamentSyncMode get_filament_sync_mode() const override { return FilamentSyncMode::pull; }
     bool fetch_filament_info(std::string dev_id, FilamentSyncMode sync_mode = FilamentSyncMode::pull) override;
 
+    // JSON helper methods
+    static std::string safe_json_string(const nlohmann::json& obj, const char* key);
+    static int safe_json_int(const nlohmann::json& obj, const char* key);
+    static std::string safe_array_string(const nlohmann::json& arr, int idx);
+    static int safe_array_int(const nlohmann::json& arr, int idx);
+
 protected:
     struct MoonrakerDeviceInfo
     {
         std::string dev_id;
         std::string dev_ip;
+        std::string port;
         std::string api_key;
         std::string base_url;
         std::string model_id;
@@ -112,13 +126,20 @@ protected:
         int         nozzle_temp = 0;     // Optional
     };
 
-    // Build ams JSON and call parser
-    void build_ams_payload(int ams_count, int max_lane_index, const std::vector<AmsTrayData>& trays);
+    // Build ams JSON and call parser. An external spool, when given, becomes the printer's external
+    // spool (vt_slot), so the print dialog can map filaments to it; without one the external spool is left as it is.
+    void build_ams_payload(int ams_count, int max_lane_index, const std::vector<AmsTrayData>& trays,
+                           const AmsTrayData* external_spool = nullptr);
     // Name shown for a filament unit, or empty for the AMS Lite name
     virtual std::string ams_unit_name(int /*ams_id*/) const { return {}; }
+    // Whether the printer answers Moonraker's /server/files/directory for the gcodes root.
+    // A printer that accepts uploads without implementing the directory listing cannot
+    // report free space, and must not be published as having no storage at all.
+    virtual bool queries_free_space() const { return true; }
 
     // Methods that derived classes may need to override or access
     virtual bool init_device_info(const std::string& dev_id, const std::string& dev_ip, const std::string& username, const std::string& password, bool use_ssl, const std::string& port);
+    void init_device_model(const std::string& dev_id, const AppConfig* app_config, PresetBundle& preset_bundle);
     // An override must give up its request once `cancelled` returns true, or the destructor waits out its timeout
     virtual bool fetch_device_info(const std::string&           base_url,
                                    const std::string&           api_key,
@@ -127,6 +148,8 @@ protected:
                                    const std::function<bool()>& cancelled) const;
     // Starts the print of a file already uploaded to the gcodes root
     virtual bool print_uploaded_file(const PrintParams& params, const std::string& filename);
+    // Whether the printer prints a .gcode.3mf bundle as is (its use_3mf option)
+    virtual bool accepts_3mf() const;
     void start_status_stream(const std::string& dev_id, const std::string& base_url, const std::string& api_key);
     void stop_status_stream();
 
@@ -191,8 +214,8 @@ private:
     int cancel_print(const std::string& dev_id);
 
     // File upload
-    bool upload_gcode(const std::string& local_path, const std::string& filename,
-                      const std::string& base_url, const std::string& api_key,
+    virtual bool upload_gcode(const std::string& local_path, const std::string& filename,
+                      const std::string& directory, const std::string& base_url, const std::string& api_key,
                       OnUpdateStatusFn update_fn, WasCancelledFn cancel_fn);
 
     // Connection thread management
@@ -204,12 +227,8 @@ private:
     // System-specific filament fetch methods
     bool fetch_hh_filament_info(std::vector<AmsTrayData>& trays, int& max_lane_index);
     bool fetch_moonraker_filament_data(std::vector<AmsTrayData>& trays, int& max_lane_index);
+    bool fetch_creality_cfs_data(std::vector<AmsTrayData>& trays, int& max_lane_index);
 
-    // JSON helper methods
-    static std::string safe_json_string(const nlohmann::json& obj, const char* key);
-    static int safe_json_int(const nlohmann::json& obj, const char* key);
-    static std::string safe_array_string(const nlohmann::json& arr, int idx);
-    static int safe_array_int(const nlohmann::json& arr, int idx);
     static std::string normalize_color_value(const std::string& color);
 
     std::string                        ssdp_announced_host;
@@ -250,7 +269,7 @@ private:
     // Connection thread management
     std::atomic<uint64_t>  connect_generation{0};
     std::thread            connect_thread;
-    std::recursive_mutex   connect_mutex;
+    mutable std::recursive_mutex connect_mutex; // Also read by the const get_printer_web_url()
 };
 
 } // namespace Slic3r

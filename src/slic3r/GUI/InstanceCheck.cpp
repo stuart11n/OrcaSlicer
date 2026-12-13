@@ -30,6 +30,7 @@
 #include <boost/log/trivial.hpp>
 #include <boost/filesystem/operations.hpp>
 #include <boost/algorithm/string/predicate.hpp>
+#include <boost/filesystem/path.hpp>
 #include <iostream>
 #include <unordered_map>
 #include <fcntl.h>
@@ -40,6 +41,7 @@
 #include <memory>
 
 #ifdef _WIN32
+#include <windows.h>
 #include <strsafe.h>
 #endif //WIN32
 
@@ -322,7 +324,7 @@ namespace instance_check_internal
 #endif //__APPLE__/__linux__
 } //namespace instance_check_internal
 
-bool instance_check(int argc, char** argv, bool app_config_single_instance)
+bool instance_check(int argc, char** argv, bool app_config_single_instance, bool never_send)
 {
 	// Single-instance identity is keyed by --datadir (resolved data_dir()), so each
 	// data directory may have at most one running GUI instance. This also drives the
@@ -336,6 +338,8 @@ bool instance_check(int argc, char** argv, bool app_config_single_instance)
 	instance_check_internal::CommandLineAnalysis cla = instance_check_internal::process_command_line(argc, argv);
 	if (! cla.should_send.has_value())
 		cla.should_send = app_config_single_instance;
+	if (never_send)
+		cla.should_send = false;
 #ifdef _WIN32
 	GUI::wxGetApp().init_single_instance_checker(lock_name + ".lock", data_dir() + "\\cache\\");
 	if (cla.should_send.value() && GUI::wxGetApp().single_instance_checker()->IsAnotherRunning()) {
